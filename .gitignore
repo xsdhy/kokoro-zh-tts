@@ -1,0 +1,26 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# 音频产物
+*.wav
+
+# 前端
+frontend/node_modules/
+frontend/dist/
+
+# 模型资产（构建期下载，不入库）
+models/*.onnx
+models/*.bin
+models/*.json
+
+# 系统 / 编辑器
+.DS_Store
+.idea/
+.vscode/
+*.log
