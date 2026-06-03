@@ -143,6 +143,29 @@ curl http://localhost:8080/health
 docker rm -f kokoro-zh-tts
 ```
 
+## 使用 Docker Compose
+
+仓库提供 `docker-compose.yml` 示例，默认拉取镜像 `xsdhy/kokoro-zh-tts:latest`：
+
+```bash
+docker compose up -d
+```
+
+查看日志与状态：
+
+```bash
+docker compose logs -f
+docker compose ps
+```
+
+停止：
+
+```bash
+docker compose down
+```
+
+如需本地构建而非拉取镜像，把 compose 文件中的 `image` 注释掉、启用 `build` 段即可。环境变量均为可选，可按需在 `environment` 下增删。
+
 ## 本地开发
 
 ### 1. 准备 Python 环境
