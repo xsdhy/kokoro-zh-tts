@@ -21,8 +21,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-COPY models/fetch_models.sh ./models/fetch_models.sh
-RUN MODEL_DIR=/workspace/models bash ./models/fetch_models.sh
+COPY scripts/fetch_models.sh ./scripts/fetch_models.sh
+RUN MODEL_DIR=/workspace/models bash ./scripts/fetch_models.sh
 
 
 # ---- 阶段 3：运行时镜像 ----
@@ -30,7 +30,9 @@ FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PORT=8080
+    PORT=8080 \
+    MODEL_DIR=/app/models \
+    MODELS_AUTO_DOWNLOAD=1
 
 WORKDIR /app
 
@@ -47,13 +49,16 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && python -c "import jieba; jieba.initialize()"
 
 COPY backend/app ./app
+COPY scripts ./scripts
+# 镜像内置模型：默认零网络依赖即可启动；挂载卷可覆盖该目录。
 COPY --from=assets /workspace/models ./models
 COPY --from=frontend /fe/dist ./static
+RUN chmod +x ./scripts/*.sh
 
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD curl -fsS "http://127.0.0.1:${PORT}/health" || exit 1
 
-# 使用 shell 形式读取 PORT 环境变量；不传任何变量时默认监听 8080。
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT}"]
+# 入口脚本：模型缺失（例如挂载了空目录）时自动下载一次，然后启动服务。
+ENTRYPOINT ["./scripts/docker-entrypoint.sh"]

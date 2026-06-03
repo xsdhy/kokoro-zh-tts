@@ -49,12 +49,14 @@
 │   └── src
 │       ├── main.tsx
 │       └── styles.css
-├── models
-│   ├── fetch_models.sh
+├── docker-compose.yml
+├── models                    # 模型目录（构建期下载，可挂载覆盖）
 │   ├── kokoro-v1.1-zh.onnx
 │   ├── voices-v1.1-zh.bin
 │   └── config.json
 └── scripts
+    ├── fetch_models.sh        # 模型下载脚本（含 SHA256 校验）
+    ├── docker-entrypoint.sh   # 容器入口：模型缺失时自动下载，再启动服务
     ├── smoke_tts.py
     ├── check_edge_cases.py
     └── observe_resources.py
@@ -72,7 +74,8 @@
 | `backend/app/voices.py` | 中文音色元数据列表 |
 | `frontend/src/main.tsx` | React 单页应用入口 |
 | `frontend/src/styles.css` | 前端样式 |
-| `models/fetch_models.sh` | 模型下载脚本，包含 SHA256 校验 |
+| `scripts/fetch_models.sh` | 模型下载脚本，包含 SHA256 校验 |
+| `scripts/docker-entrypoint.sh` | 容器入口脚本，模型缺失时自动下载后再启动服务 |
 | `scripts/smoke_tts.py` | 最小冒烟合成验证 |
 | `scripts/check_edge_cases.py` | 边界用例验证 |
 | `scripts/observe_resources.py` | 本地资源占用观察 |
@@ -166,6 +169,8 @@ docker compose down
 
 如需本地构建而非拉取镜像，把 compose 文件中的 `image` 注释掉、启用 `build` 段即可。环境变量均为可选，可按需在 `environment` 下增删。
 
+示例中默认把宿主机 `./models` 挂载到容器 `/app/models`：目录为空时容器首次启动会自动下载模型并持久化到宿主机，之后重启或重建容器都直接复用，无需重复下载（详见“模型挂载与持久化”）。若想完全使用镜像内置模型、不挂载，把 `volumes` 那一行注释掉即可。
+
 ## 本地开发
 
 ### 1. 准备 Python 环境
@@ -184,7 +189,7 @@ brew install espeak-ng
 ### 2. 下载模型
 
 ```bash
-./models/fetch_models.sh
+./scripts/fetch_models.sh
 ```
 
 脚本会下载并校验以下文件：
@@ -372,7 +377,8 @@ curl -o output.wav \
 | 环境变量 | 默认值 | 说明 |
 |---|---:|---|
 | `PORT` | `8080` | HTTP 监听端口 |
-| `MODEL_DIR` | 自动推导 | 模型目录；本地默认 `models/`，Docker 默认 `/app/models` |
+| `MODEL_DIR` | 自动推导 | 模型目录；本地默认 `models/`，Docker 默认 `/app/models`，可挂载宿主机目录覆盖 |
+| `MODELS_AUTO_DOWNLOAD` | `1` | 容器启动时若 `MODEL_DIR` 缺模型是否自动下载（仅容器入口脚本使用）。设为 `0` 关闭，缺失时 `/health` 报告 degraded |
 | `MODEL_FILE` | `kokoro-v1.1-zh.onnx` | 模型文件名 |
 | `VOICES_FILE` | `voices-v1.1-zh.bin` | 音色文件名 |
 | `VOCAB_CONFIG_FILE` | `config.json` | vocab 配置文件名 |
@@ -394,6 +400,30 @@ docker run -d -p 8080:8080 \
   --name kokoro-zh-tts \
   kokoro-zh-tts
 ```
+
+## 模型挂载与持久化
+
+镜像在构建阶段已内置模型，默认 `docker run` 无需联网、无需挂载即可启动（这是首选的开箱即用方式）。
+
+当你希望把模型放到宿主机管理——例如避免镜像重建后重复占用空间、多个容器共享同一份模型、或换用自定义模型——可以把模型目录挂载到容器的 `/app/models`：
+
+```bash
+# 先把模型下载到宿主机目录（也可跳过，留空目录让容器首次启动时自动下载）
+./scripts/fetch_models.sh
+
+docker run -d -p 8080:8080 \
+  -v "$(pwd)/models:/app/models" \
+  --name kokoro-zh-tts \
+  xsdhy/kokoro-zh-tts:latest
+```
+
+挂载行为说明：
+
+- 挂载目录**已包含模型** → 直接使用，零网络依赖。
+- 挂载目录**为空** → 容器入口脚本 `docker-entrypoint.sh` 会自动下载一次模型到该目录（受 `MODELS_AUTO_DOWNLOAD` 控制，默认开启）。由于目录在宿主机上持久化，**之后重启或重建容器都会直接复用，不再重复下载**。
+- 想强制完全离线、即使挂载空目录也不下载 → 设 `MODELS_AUTO_DOWNLOAD=0`，并自行保证目录内有模型文件。
+
+> 提示：模型下载脚本 `scripts/fetch_models.sh` 使用默认文件名。若通过 `MODEL_FILE` 等变量改了文件名，自动下载不会匹配你的自定义名，此时请手动准备模型文件。
 
 ## 实现说明
 
@@ -499,7 +529,7 @@ python:3.11-slim
   ↓
 安装 curl / ca-certificates
   ↓
-运行 models/fetch_models.sh
+运行 scripts/fetch_models.sh
   ↓
 下载并校验模型文件
 ```
@@ -515,13 +545,13 @@ python:3.11-slim
   ↓
 pip install backend/requirements.txt
   ↓
-复制 backend/app
+复制 backend/app 与 scripts
   ↓
-复制模型资产到 /app/models
+复制模型资产到 /app/models（可被挂载卷覆盖）
   ↓
 复制前端 dist 到 /app/static
   ↓
-uvicorn app.main:app
+docker-entrypoint.sh（模型缺失则自动下载）→ uvicorn app.main:app
 ```
 
 运行时镜像只保留必要依赖，并清理 apt 缓存。最近一次本地构建镜像大小约 `1.02GB`。
@@ -636,7 +666,7 @@ ls -lh models/
 本地开发可重新下载模型：
 
 ```bash
-./models/fetch_models.sh
+./scripts/fetch_models.sh
 ```
 
 如果使用自定义模型目录，确认 `MODEL_DIR` 指向包含以下文件的目录：
